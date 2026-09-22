@@ -176,7 +176,7 @@ Python 없이 더블클릭만으로 돌아갑니다. (항상 같은 위치에 �
 ```mermaid
 flowchart LR
     A["suno.py"] -->|Playwright| B["Chrome / Edge<br/>저장된 로그인 세션"]
-    B -->|Clerk 토큰| C["studio-api.prod.suno.com<br/>Liked 목록 조회"]
+    B -->|"__session 쿠키"| C["studio-api.prod.suno.com<br/>Liked 목록 조회"]
     C --> D["library.json"]
     D --> E["웹 UI<br/>127.0.0.1:8777"]
     E -->|"서명된 주소"| F["Suno S3 / CDN<br/>WAV 원본"]
@@ -187,9 +187,12 @@ flowchart LR
 
 핵심은 **목록과 파일을 분리**한 점입니다.
 
-Suno의 목록 API는 Clerk 토큰이 필요한데, 이 토큰은 **수명이 60초**입니다.
+Suno의 목록 API는 로그인 토큰이 필요하고 이 토큰에는 만료가 있습니다.
 그래서 목록만 브라우저 세션으로 가져오고, 실제 오디오는 브라우저 밖에서
 받습니다. 덕분에 긴 다운로드 중에 토큰이 만료될 걱정이 없습니다.
+
+토큰은 브라우저의 `__session` 쿠키에서 읽습니다. 자세한 내용은 `NOTES.md` 를
+보세요.
 
 ### 중복을 판단하는 방법
 

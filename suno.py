@@ -88,7 +88,18 @@ COLLECT_JS = r"""
 async () => {
   const API = 'https://studio-api.prod.suno.com';
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-  const token = () => window.Clerk.session.getToken();
+  // Suno 가 window.Clerk 전역 노출을 없앴다(2026-09). 대신 Clerk 의 세션
+  // 쿠키 __session 이 그대로 남아 있고, 그 값이 곧 studio-api 가 받아들이는
+  // JWT 다. 만료가 있으므로 요청할 때마다 새로 읽는다.
+  const token = () => {
+    const jar = {};
+    document.cookie.split(';').forEach(c => {
+      const i = c.indexOf('=');
+      if (i > 0) jar[c.slice(0, i).trim()] = c.slice(i + 1).trim();
+    });
+    const t = jar['__session'];
+    return t ? decodeURIComponent(t) : null;
+  };
 
   async function apiGet(path) {
     let lastErr;
@@ -416,16 +427,33 @@ def _goto_suno(page, attempts: int = 5) -> bool:
     return False
 
 
+# 로그인 여부 판정. __session 쿠키(JWT)가 있고 아직 만료되지 않았는지 본다.
+# 예전에는 window.Clerk 전역을 봤는데 Suno 가 그 전역을 없애서 더는 못 쓴다.
+HAS_SESSION_JS = """() => {
+  const jar = {};
+  document.cookie.split(';').forEach(c => {
+    const i = c.indexOf('=');
+    if (i > 0) jar[c.slice(0, i).trim()] = c.slice(i + 1).trim();
+  });
+  const t = jar['__session'];
+  if (!t) return false;
+  const p = t.split('.');
+  if (p.length !== 3) return false;
+  try {
+    const exp = JSON.parse(atob(p[1])).exp;
+    return !exp || exp > Math.floor(Date.now() / 1000);
+  } catch (e) { return false; }
+}"""
+
+
 def _settle(page, timeout: float = 15.0) -> None:
     """SPA 가 스스로 한 번 더 이동하는 것까지 가라앉기를 기다린다."""
     try:
         page.wait_for_load_state("domcontentloaded", timeout=int(timeout * 1000))
     except Exception:  # noqa: BLE001
         pass
-    try:  # Clerk 이 뜨면 앱 초기화가 끝난 것으로 본다
-        page.wait_for_function(
-            "() => window.Clerk && window.Clerk.loaded === true", timeout=int(timeout * 1000)
-        )
+    try:  # 세션 쿠키가 보이면 앱 초기화가 끝난 것으로 본다
+        page.wait_for_function(HAS_SESSION_JS, timeout=int(timeout * 1000))
     except Exception:  # noqa: BLE001
         pass
     time.sleep(1.0)
@@ -460,13 +488,18 @@ def _evaluate(page, js: str, arg=None, attempts: int = 4):
 
 
 def _is_logged_in(page) -> bool:
+    """로그인 여부.
+
+    예전에는 window.Clerk 전역을 봤지만 Suno 가 2026-09 무렵 그 전역을
+    노출하지 않도록 바꿨다. 로그인은 그대로인데 판정만 실패해서, 이미
+    로그인된 사람에게도 "로그인이 필요합니다" 가 떴다.
+
+    Clerk 의 __session 쿠키는 남아 있고 그 값이 곧 studio-api 가 받아들이는
+    JWT 라, 이쪽이 실제 기준에 더 가깝다.
+    """
     try:
-        page.wait_for_function("() => typeof window.Clerk !== 'undefined'", timeout=30_000)
-        page.wait_for_function(
-            "() => window.Clerk.loaded === true || window.Clerk.session !== undefined",
-            timeout=30_000,
-        )
-        return bool(page.evaluate("() => !!(window.Clerk && window.Clerk.session)"))
+        page.wait_for_function(HAS_SESSION_JS, timeout=30_000)
+        return True
     except Exception:  # noqa: BLE001
         return False
 
@@ -916,7 +949,18 @@ def _push(msg: str) -> None:
 WAV_URL_JS = r"""
 async (clipId) => {
   const API = 'https://studio-api.prod.suno.com';
-  const tok = () => window.Clerk.session.getToken();
+  // Suno 가 window.Clerk 전역 노출을 없앴다(2026-09). 대신 Clerk 의 세션
+  // 쿠키 __session 이 그대로 남아 있고, 그 값이 곧 studio-api 가 받아들이는
+  // JWT 다. 만료가 있으므로 요청할 때마다 새로 읽는다.
+  const tok = () => {
+    const jar = {};
+    document.cookie.split(';').forEach(c => {
+      const i = c.indexOf('=');
+      if (i > 0) jar[c.slice(0, i).trim()] = c.slice(i + 1).trim();
+    });
+    const t = jar['__session'];
+    return t ? decodeURIComponent(t) : null;
+  };
 
   const wavUrl = async () => {
     const r = await fetch(API + `/api/gen/${clipId}/wav_file/`, {

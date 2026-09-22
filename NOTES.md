@@ -13,7 +13,7 @@
 ```mermaid
 flowchart TB
     A["suno.py"] -->|Playwright| B["Chrome / Edge<br/>저장된 로그인 세션"]
-    B -->|"Clerk 토큰 (수명 60초)"| C["studio-api.prod.suno.com"]
+    B -->|"__session 쿠키를 Bearer 로"| C["studio-api.prod.suno.com"]
     C -->|"/api/feed/v2"| D["library.json<br/>곡 목록"]
     C -->|"/api/gen/{id}/convert_wav/<br/>/api/gen/{id}/wav_file/"| E["서명된 S3 주소"]
     E --> F["wav/ 폴더"]
@@ -106,13 +106,37 @@ Python 을 설치할 수 없는 PC 라면 `build.bat` 으로 만든 `SunoDownloa
 
 ```
 GET /api/feed/v2?is_liked=true&page=0
-Authorization: Bearer <Clerk 토큰>
+Authorization: Bearer <__session 쿠키 값>
 ```
 
 - 서버측 `is_liked=true` 필터가 동작합니다. 안 되면 전체를 훑어 직접 거릅니다.
 - 페이지당 20곡. 새 곡이 없는 페이지가 두 번 연속이면 끝으로 봅니다.
-- **Clerk 토큰은 수명이 60초**입니다. 그래서 목록만 브라우저에서 가져오고
-  다운로드는 브라우저 밖에서 합니다.
+- 토큰은 만료가 있습니다. 그래서 목록만 브라우저에서 가져오고 다운로드는
+  브라우저 밖에서 합니다.
+
+### 토큰은 어디서 얻나 — window.Clerk 은 이제 없습니다
+
+예전에는 `window.Clerk.session.getToken()` 으로 받았습니다. **Suno 가
+2026-09 무렵 이 전역 노출을 없앴습니다.** 로그인은 멀쩡한데 판정과 토큰
+획득만 실패해서, 이미 로그인한 사람에게도 "로그인이 필요합니다" 가 떴습니다.
+
+대신 Clerk 의 **`__session` 쿠키** 를 씁니다. 이 쿠키 값 자체가 studio-api 가
+받아들이는 JWT 입니다. 실측 결과입니다.
+
+| 방식 | 결과 |
+|:--|:--|
+| `credentials: 'include'` 만 (쿠키 자동 전송) | **401** |
+| `Authorization: Bearer <__session>` | **200** (clips 20) |
+| 아무것도 없이 | 401 |
+
+쿠키 자동 전송만으로는 안 되고 **헤더에 직접 실어야** 합니다.
+
+`document.cookie` 로 읽히므로 HttpOnly 가 아닙니다. 만료가 있으니
+(측정 시 남은 시간 약 54분) **요청할 때마다 새로 읽습니다.** 페이지가
+알아서 갱신해 주므로 브라우저를 띄워 둔 동안은 유효합니다.
+
+로그인 여부도 이 쿠키로 판정합니다 — 있고, JWT 로 파싱되고, `exp` 가
+지나지 않았으면 로그인된 것으로 봅니다.
 
 ### 응답에서 주의할 필드
 
@@ -219,7 +243,8 @@ suno.com 은 SPA 라 첫 화면이 뜬 뒤 내부적으로 한 번 더 이동합
 수집 스크립트가 돌고 있으면 실행 문맥이 통째로 날아갑니다. **타이밍 문제라
 어떤 PC 에서는 잘 되고 어떤 PC 에서는 매번 죽습니다.**
 
-→ `Clerk.loaded` 를 기다려 화면이 가라앉은 뒤 실행하고, 걸리면 재시도합니다.
+→ `__session` 쿠키가 보일 때까지 기다려 화면이 가라앉은 뒤 실행하고, 걸리면
+재시도합니다. (예전에는 `Clerk.loaded` 를 봤지만 그 전역이 사라졌습니다.)
 
 ### 브라우저를 못 붙잡는 PC 가 있다
 
